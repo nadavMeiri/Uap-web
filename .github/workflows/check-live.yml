@@ -12,7 +12,7 @@ permissions:
 jobs:
   live:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 9
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -27,6 +27,8 @@ jobs:
           const {chromium}=require('playwright-core');
           const assert=require('node:assert/strict');
           const fs=require('node:fs'), crypto=require('node:crypto');
+          const manifest=JSON.parse(fs.readFileSync('data/manifest.json'));
+          const expectedTotal=manifest.total+26;
           const url='https://nadavmeiri.github.io/Uap-web/';
           (async()=>{
             const browser=await chromium.launch({executablePath:process.env.CHROME,headless:true});
@@ -34,10 +36,11 @@ jobs:
               for(const [width,height] of [[360,800],[1366,900]]) {
                 const phone=width<600;
                 const p=await browser.newPage({viewport:{width,height},locale:'he-IL',timezoneId:'Asia/Jerusalem',isMobile:phone,hasTouch:phone,geolocation:{latitude:31.5,longitude:34.5},permissions:['geolocation']});
-                p.setDefaultTimeout(8000);
+                p.setDefaultTimeout(24000);
                 const errs=[],requests=[];
                 p.on('pageerror',e=>errs.push(e.message));
-                p.on('request',r=>{if(r.url().startsWith('https:')&&r.resourceType()!=='document')requests.push(r.url())});
+                const allowed=new Set([url+'data/manifest.json',...manifest.files.map(([name,n,bytes,hash])=>url+'data/'+name+'?v='+hash.slice(0,12))]);
+                p.on('request',r=>{if(/^https?:/.test(r.url())&&r.resourceType()!=='document'&&!(allowed.has(r.url())&&r.method()==='GET'&&!r.postData()))requests.push(r.url())});
                 const act=async a=>{const b=p.locator('[data-act="'+a+'"]:visible').first();await (phone?b.tap():b.click())};
                 const response=await p.goto(url,{waitUntil:'load',timeout:30000});
                 assert.equal(response.status(),200);
@@ -46,7 +49,8 @@ jobs:
                 console.log('LIVE HTTPS',width,response.status(),response.url(),'sha256',crypto.createHash('sha256').update(await response.body()).digest('hex'));
                 await p.waitForSelector('#globe');
                 assert.equal(await p.title(),'UFO Global');
-                assert.equal(await p.innerText('#num'),'16');
+                assert.equal(+(await p.getAttribute('#num','data-count')),expectedTotal);
+                console.log('PASS public inventory',expectedTotal,'records from',manifest.files.length,'verified files');
                 assert.equal(await p.isVisible('#fallback'),false);
                 assert.equal(await p.evaluate(()=>innerWidth),width);
                 assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
@@ -61,10 +65,23 @@ jobs:
                   assert.ok((await fresh.body()).equals(expected),'The new public release must match the gh-pages file');
                 } else console.log('Root matches gh-pages byte for byte');
                 const deep=await browser.newPage({viewport:{width,height},isMobile:phone,hasTouch:phone});
-                for(const [hash,selector] of [['report','#sighting'],['archive','#result'],['board','#noteForm'],['lab','#speed']]){
+                for(const [hash,selector] of [['report','#sighting'],['archive','#result'],['archive/IL','#country'],['archive/programs','#books'],['archive/releases','#books'],['case:n172613','main a[href$="id=172613"]'],['board','#noteForm'],['lab','#speed']]){
                   await deep.goto('about:blank');
                   await deep.goto(url+'#'+hash);
-                  await deep.waitForSelector(selector,{timeout:8000});
+                  await deep.waitForSelector(selector,{timeout:30000});
+                  if(hash==='archive'||hash==='archive/IL'){
+                    const [n,c,m]=await deep.evaluate(()=>['num','nc','nm'].map(id=>Number(document.getElementById(id).dataset.count)));
+                    console.log('PASS live archive',hash,'entries',n,'countries',c,'mapped',m);
+                    assert.equal(n,hash==='archive'?expectedTotal:manifest.coverage.IL+3);
+                    assert.ok(m>0);
+                    if(hash==='archive/IL'){
+                      await deep.click('[data-act="mapResults"]');await deep.waitForSelector('#globe');await deep.locator('#globe').click();await deep.click('[data-act="clusterList"]');
+                      assert.ok(+(await deep.getAttribute('#num','data-count'))>1);
+                    }
+                  }
+                  if(hash==='archive/programs'||hash==='archive/releases'){
+                    assert.equal(await deep.locator('#books details').count(),hash==='archive/programs'?manifest.programCount:manifest.releaseCount);
+                  }
                 }
                 await deep.close();
                 console.log('PASS direct report, archive, research and lab links');
@@ -129,9 +146,9 @@ jobs:
                 assert.ok(fs.readFileSync(file).includes('sample.png'));
                 await act('nav:community');await p.fill('#chatText','Test on this device');await p.click('#chatForm button[type=submit]');await p.waitForSelector('.mess');
                 await act('nav:home');
-                assert.equal(await p.innerText('#num'),'17');
+                assert.equal(+(await p.getAttribute('#num','data-count')),expectedTotal+1);
                 const isolated=await browser.newPage();await isolated.goto(url);await isolated.waitForSelector('#num');
-                assert.equal(await isolated.innerText('#num'),'16');
+                assert.equal(+(await isolated.getAttribute('#num','data-count')),expectedTotal);
                 await isolated.context().grantPermissions([]);
                 await isolated.click('[data-act="nav:report"]:visible');
                 await isolated.click('[data-act="gps"]');
@@ -145,3 +162,31 @@ jobs:
             } finally { await browser.close() }
           })().catch(e=>{console.error(e);process.exitCode=1});
           BROWSER_TEST
+      - name: Sample public source links and flag unavailable hosts
+        timeout-minutes: 2
+        run: |
+          python3 - <<'PY'
+          from urllib.request import urlopen, Request
+          from concurrent.futures import ThreadPoolExecutor
+          pages = [
+              "https://www.geipan.fr/fr/cas/2018-12-50667",
+              "https://www.cnes-geipan.fr/fr/cas/2018-12-50667",
+              "https://www.geipan.fr/fr/recherche/cas",
+              "https://www.geipan.fr/fr/recherche/cas/4851",
+              "https://nuforc.org/sighting/?id=200678",
+              "https://nuforc.org/sighting/?id=172613",
+              "https://catalog.archives.gov/id/302576671",
+              "https://www.uapdrop.com/data.html",
+              "https://www.nationalarchives.gov.uk/help-with-your-research/research-guides/ufos/",
+              "https://encounteratlas.com/datasets/",
+              "https://theuapatlas.com/data",
+          ]
+          def inspect(url):
+              try:
+                  with urlopen(Request(url,headers={'User-Agent':'UFOGlobal/1.0 (+https://github.com/nadavMeiri/Uap-web)'}),timeout=10) as response:
+                      chunk=response.read(120000)
+                      print('SOURCE',response.status,url,'->',response.geturl(),'case match' if b'50667' in chunk or b'MARTIGUES' in chunk else '')
+              except Exception as e:
+                  print('SOURCE temporarily inaccessible from runner',url,str(e)[:100])
+          with ThreadPoolExecutor(max_workers=3) as pool: list(pool.map(inspect,pages))
+          PY
