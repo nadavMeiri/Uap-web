@@ -1,0 +1,103 @@
+name: Check live GitHub Pages site
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/check-live.yml
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Test the public site in Chrome with temporary browser profiles
+        run: |
+          export CHROME="$(command -v google-chrome)"
+          npm install --prefix "$RUNNER_TEMP/preview" --no-audit --no-fund --ignore-scripts playwright-core@1.56.1
+          export NODE_PATH="$RUNNER_TEMP/preview/node_modules"
+          node <<'BROWSER_TEST'
+          const {chromium}=require('playwright-core');
+          const assert=require('node:assert/strict');
+          const fs=require('node:fs'), crypto=require('node:crypto');
+          const url='https://nadavmeiri.github.io/Uap-web/';
+          (async()=>{
+            const browser=await chromium.launch({executablePath:process.env.CHROME,headless:true});
+            try {
+              for(const [width,height] of [[360,800],[1366,900]]) {
+                const phone=width<600;
+                const p=await browser.newPage({viewport:{width,height},locale:'he-IL',timezoneId:'Asia/Jerusalem',isMobile:phone,hasTouch:phone,geolocation:{latitude:31.5,longitude:34.5},permissions:['geolocation']});
+                p.setDefaultTimeout(8000);
+                const errs=[],requests=[];
+                p.on('pageerror',e=>errs.push(e.message));
+                p.on('request',r=>{if(r.url().startsWith('https:')&&r.resourceType()!=='document')requests.push(r.url())});
+                const act=async a=>{const b=p.locator('[data-act="'+a+'"]:visible').first();await (phone?b.tap():b.click())};
+                const response=await p.goto(url,{waitUntil:'load',timeout:30000});
+                assert.equal(response.status(),200);
+                assert.equal(new URL(response.url()).origin,new URL(url).origin);
+                assert.ok((await response.headerValue('content-type')).startsWith('text/html'));
+                console.log('LIVE HTTPS',width,response.status(),response.url(),'sha256',crypto.createHash('sha256').update(await response.body()).digest('hex'));
+                await p.waitForSelector('#globe');
+                assert.equal(await p.title(),'UFO Global');
+                assert.equal(await p.innerText('#num'),'16');
+                assert.equal(await p.isVisible('#fallback'),false);
+                assert.equal(await p.evaluate(()=>innerWidth),width);
+                assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+                await p.waitForFunction(()=>document.querySelector('#coords').textContent.length>0);
+                await p.evaluate(()=>document.fonts.ready);
+                await p.waitForTimeout(300);
+                if (phone||width===1366) {
+                  const shot=(await p.screenshot({type:'jpeg',quality:68,scale:'css'})).toString('base64');
+                  console.log('::group::Public homepage at '+width+'px (JPEG)');
+                  for (const part of shot.match(/.{1,7000}/g)) console.log('SCREEN'+width+' '+part);
+                  console.log('::endgroup::');
+                }
+                const before=await p.innerText('#coords');
+                const map=await p.locator('#globe').boundingBox();
+                const x=map.x+map.width/2,y=map.y+map.height/2;
+                if(phone){
+                  const cdp=await p.context().newCDPSession(p);
+                  const touch=(type,points)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:points});
+                  await touch('touchStart',[{x,y}]);await touch('touchMove',[{x:x+60,y:y+25}]);await touch('touchEnd',[]);
+                }else{
+                  await p.mouse.move(x,y);await p.mouse.down();await p.mouse.move(x+60,y+25,{steps:4});await p.mouse.up();
+                }
+                await p.waitForFunction(s=>document.querySelector('#coords').textContent!==s,before);
+                await act('center');await act('case:etna');
+                await p.reload(); await p.waitForSelector('[data-act="mapCase"]');
+                await act('mapCase');await act('nav:report');
+                await act('gps');await p.waitForFunction(()=>document.querySelector('#lat').value!=='');
+                assert.equal(+(await p.inputValue('#lat')),31.5);
+                assert.equal(+(await p.inputValue('#lon')),34.5);
+                assert.equal(await p.getAttribute('#pickphoto','capture'),'environment');
+                assert.equal(await p.getAttribute('#pickvideo','capture'),'environment');
+                assert.equal(await p.getAttribute('#pickaudio','accept'),'audio/*');
+                await p.fill('#title','Local test case');await p.fill('#what','Test of local storage');
+                const img=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
+                await p.setInputFiles('#pickphoto',{name:'sample.png',mimeType:'image/png',buffer:img});
+                await p.click('#sighting button[type=submit]');await act('submitReport');
+                await p.waitForSelector('#caseFiles img');
+                await p.reload();await p.waitForSelector('#caseFiles img');
+                assert.equal(await p.locator('#caseFiles img').evaluate(i=>i.naturalWidth),1);
+                await act('examine:0');await p.waitForFunction(()=>document.querySelector('#digest').textContent.length>64);
+                assert.ok((await p.innerText('#digest')).includes(crypto.createHash('sha256').update(img).digest('hex')));
+                await act('nav:profile');const [backup]=await Promise.all([p.waitForEvent('download'),act('backup')]);
+                const file=await backup.path();
+                require('node:child_process').execFileSync('unzip',['-t',file]);
+                assert.ok(fs.readFileSync(file).includes('sample.png'));
+                await act('nav:community');await p.fill('#chatText','Test on this device');await p.click('#chatForm button[type=submit]');await p.waitForSelector('.mess');
+                await act('nav:home');
+                assert.equal(await p.innerText('#num'),'17');
+                const isolated=await browser.newPage();await isolated.goto(url);await isolated.waitForSelector('#num');
+                assert.equal(await isolated.innerText('#num'),'16');
+                await isolated.close();
+                assert.deepEqual(errs,[]);assert.deepEqual(requests,[]);
+                await p.close();
+                console.log('PASS live',width,'map drag, deep link, simulated GPS, file preview, storage, SHA-256, ZIP integrity, discussion, session isolation, no external requests');
+              }
+            } finally { await browser.close() }
+          })().catch(e=>{console.error(e);process.exitCode=1});
+          BROWSER_TEST
