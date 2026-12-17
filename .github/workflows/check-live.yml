@@ -46,7 +46,7 @@ jobs:
                 assert.equal(await p.isVisible('#fallback'),false);
                 assert.equal(await p.evaluate(()=>innerWidth),width);
                 assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
-                await p.waitForFunction(()=>document.querySelector('#coords').textContent.length>0);
+                await p.waitForFunction(()=>document.querySelector('#coords')?.textContent.length>0);
                 await p.evaluate(()=>document.fonts.ready);
                 await p.waitForTimeout(300);
                 if (phone||width===1366) {
@@ -69,7 +69,7 @@ jobs:
                 await act('center');await act('case:etna');
                 await p.reload(); await p.waitForSelector('[data-act="mapCase"]');
                 await act('mapCase');await act('nav:report');
-                await act('gps');await p.waitForFunction(()=>document.querySelector('#lat').value!=='');
+                await act('gps');await p.waitForFunction(()=>document.querySelector('#lat')?.value==='31.500000');
                 assert.equal(+(await p.inputValue('#lat')),31.5);
                 assert.equal(+(await p.inputValue('#lon')),34.5);
                 assert.equal(await p.getAttribute('#pickphoto','capture'),'environment');
@@ -82,7 +82,7 @@ jobs:
                 await p.waitForSelector('#caseFiles img');
                 await p.reload();await p.waitForSelector('#caseFiles img');
                 assert.equal(await p.locator('#caseFiles img').evaluate(i=>i.naturalWidth),1);
-                await act('examine:0');await p.waitForFunction(()=>document.querySelector('#digest').textContent.length>64);
+                await act('examine:0');await p.waitForSelector('#digest');await p.waitForFunction(()=>document.querySelector('#digest')?.textContent.length>64);
                 assert.ok((await p.innerText('#digest')).includes(crypto.createHash('sha256').update(img).digest('hex')));
                 await act('nav:profile');const [backup]=await Promise.all([p.waitForEvent('download'),act('backup')]);
                 const file=await backup.path();
@@ -93,6 +93,11 @@ jobs:
                 assert.equal(await p.innerText('#num'),'17');
                 const isolated=await browser.newPage();await isolated.goto(url);await isolated.waitForSelector('#num');
                 assert.equal(await isolated.innerText('#num'),'16');
+                await isolated.context().grantPermissions([]);
+                await isolated.click('[data-act="nav:report"]:visible');
+                await isolated.click('[data-act="gps"]');
+                await isolated.waitForFunction(()=>document.querySelector('#gpsState')?.textContent.includes('ידנית'));
+                await isolated.fill('#place','Manual location');
                 await isolated.close();
                 assert.deepEqual(errs,[]);assert.deepEqual(requests,[]);
                 await p.close();
