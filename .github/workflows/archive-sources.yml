@@ -1,17 +1,26 @@
-name: Validate archive sources
+name: Build international archive
 on:
   workflow_dispatch:
   push:
-    paths: [scripts/archive_sources.py, .github/workflows/archive-sources.yml]
+    paths: [scripts/archive_sources.py, scripts/build_archive.py, .github/workflows/archive-sources.yml]
     branches: [main]
 permissions:
-  contents: read
+  contents: write
+concurrency: archive-build
 jobs:
-  survey:
+  archive:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - run: python3 scripts/archive_sources.py
+      - name: Generate anonymous records from public metadata
+        run: python3 scripts/build_archive.py
+      - name: Save validated static data for review before publication
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- data/manifest.json data/info-*.json data/places-*.json data/records-*.json
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Refresh checked international case metadata and geographic index"
+          git push origin HEAD:main
