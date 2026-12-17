@@ -27,13 +27,23 @@ def download(name):
 def inspect(name):
     try:
         rows=download(name)
-        first=rows[0]
-        info=first.get("properties",first)
-        clean={key:str(val)[:115] for key,val in info.items() if key.lower() in ("id","date","datetime","source","source_key","shape","external_id","title","nara_id","location_precision","locationprecision","status","url","sourceurl","country","country_code","source_url","location_name","class","classification","year","durationsec","city","region","month","admin1","nara_url","place","first_page_image","lat","lon","lng","duration")}
-        bins={k:collections.Counter(str(r.get("properties",r).get(k)) for r in rows).most_common(12) for k in info.keys() if k.lower() in ("country_code","country","shape","status","source_key","location_precision","locationprecision","coordinate_precision","classification")}
-        return (name,len(rows),list(info.keys()),clean,bins)
+        groups=collections.defaultdict(list)
+        for r in rows:
+            groups[r.get('source_key',name)].append(r)
+        out=[]
+        for k,data in groups.items():
+            sample=data[len(data)//2]
+            cut=lambda r:{a:(str(b)[:220] if a not in {'geometry','properties'} else b) for a,b in r.items() if a not in ['summary','did','found']}
+            if 'properties' in sample: sample={**sample['properties'],'point':sample['geometry']['coordinates']}
+            out.append([k,len(data),cut(sample)])
+            if k in ['hatch','fr_cnes_geipan','uk_national_archives','us_nara_bluebook']:
+                out.append([[r["external_id"],r["location_name"],r["country_code"],r["latitude"],r["longitude"],r["observed_at"],r["source_url"][:112]] for r in (data[:2]+data[-1:]+data[750:751]+[v for v in data if 'israel' in v['country_code'].lower()][:1])])
+                out.append(collections.Counter(r['country_code'] for r in data).most_common())
+            if name=='2020s': out.append([max(o['properties']['datetime'] or '' for o in rows),collections.Counter(o['properties'].get("country") or "--" for o in rows).most_common(210)])
+            if name=='geipan': out.append(collections.Counter(o['properties'].get("class") for o in rows).most_common())
+        return out
     except Exception as ex: return (name,str(ex)[:200])
 if __name__=="__main__":
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-        for res in pool.map(inspect,FEEDS):
+        for res in pool.map(inspect,["bluebook","public","geipan","2020s","programmes","releases"]):
             print("FEED",json.dumps(res,ensure_ascii=False),flush=True)
