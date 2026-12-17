@@ -1,0 +1,99 @@
+name: Check mobile and desktop preview
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - index.html
+      - .github/workflows/check-preview.yml
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Test the site in Chrome on an isolated local server
+        run: |
+          export CHROME="$(command -v google-chrome)"
+          npm install --prefix "$RUNNER_TEMP/preview" --no-audit --no-fund --ignore-scripts playwright-core@1.56.1
+          export NODE_PATH="$RUNNER_TEMP/preview/node_modules"
+          node <<'BROWSER_TEST'
+          const { chromium } = require('playwright-core');
+          const assert = require('node:assert/strict');
+          const http = require('node:http'), fs = require('node:fs');
+          const html = fs.readFileSync('index.html');
+          const server = http.createServer((req,res) => {
+            if (!['/Uap-web/', '/Uap-web/index.html'].includes(req.url)) return res.writeHead(204).end();
+            res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'}).end(html);
+          });
+          (async()=>{
+            await new Promise(ok => server.listen(0,'127.0.0.1',ok));
+            const url = 'http://127.0.0.1:'+server.address().port+'/Uap-web/';
+            const browser = await chromium.launch({executablePath: process.env.CHROME,headless:true});
+            const errors = [];
+            try {
+              for (const [width,height] of [[360,800],[320,640],[412,915],[768,1024],[1440,900]]) {
+                const page=await browser.newPage({viewport:{width,height},isMobile:width<600,hasTouch:width<600,locale:'he-IL'});
+                page.setDefaultTimeout(5000);
+                page.on('pageerror',e=>errors.push(e.message));
+                page.on('console',m=>{if(m.type()==='error')errors.push(m.text())});
+                const button=a=>page.locator('[data-act="'+a+'"]:visible').first();
+                const act=async a=>button(a).click();
+                async function fits(label) {
+                  const over=await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth);
+                  assert.ok(over<=1,label+' overflow '+over+'px at '+width);
+                }
+                await page.goto(url); await page.waitForSelector('#globe');
+                assert.equal(await page.locator('#num').innerText(),'16');
+                assert.equal(await page.locator('#fallback').isVisible(),false);
+                assert.ok(await page.locator('#globe').evaluate(c=>c.width>0&&c.getContext('2d').getImageData(c.width/2,c.height/2,1,1).data[3]>0));
+                await fits('home');
+                for(const lang of ['1','2','3','0']){
+                  await page.selectOption('#language',lang);
+                  await fits('language '+lang);
+                }
+                console.log('PASS globe, home, languages',width);
+                await act('flat'); await act('zoomIn'); await act('zoomOut'); await act('flat');
+                await act('nav:archive'); await fits('archive');
+                assert.equal(await page.locator('#result .result').count(),16);
+                await page.fill('#query','Blue Book');
+                assert.equal(await page.locator('#result .result').count(),7);
+                await page.fill('#query','GO FAST'); await act('case:gofast');
+                await fits('case');await page.reload();await page.waitForSelector('[data-act="mapCase"]');
+                await act('mapCase'); await act('nav:report'); await fits('report');
+                await page.fill('#title','Test report');await page.fill('#what','<b>Example</b>');
+                await page.fill('#place','Test ground');
+                await page.fill('#lat','0');await page.click('#sighting button[type=submit]');
+                assert.ok(await page.isVisible('#formError'));
+                await page.fill('#lon','0');
+                await page.setInputFiles('#pickfile',{name:'sample.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4\n%%EOF')});
+                await act('draft'); await page.waitForSelector('#toast:not([hidden])');
+                await page.reload(); await page.waitForSelector('#title');
+                assert.equal(await page.inputValue('#title'),'Test report');
+                await page.click('#sighting button[type=submit]'); await fits('review'); await act('submitReport');
+                await page.waitForSelector('#caseFiles .attach');await page.reload();await page.waitForSelector('#caseFiles .attach');
+                assert.match(await page.locator('main').innerText(),/<b>Example<\/b>/);
+                await act('research:notes');await page.fill('#noteText','Test entry');
+                await page.click('#noteForm button[type=submit]');
+                await page.waitForSelector('.mess');
+                for(const tab of ['compare','check','ask']) {await act('research:'+tab);await fits(tab)}
+                await act('nav:lab'); await act('example'); await fits('lab');
+                assert.match(await page.innerText('#speed'),/10 m\/s.*36 km\/h/);
+                await act('nav:profile'); await fits('profile');
+                const [download]=await Promise.all([page.waitForEvent('download'),act('offline')]);
+                const offline=fs.readFileSync(await download.path(),'utf8');
+                assert.ok(offline.includes('UFO Global')&&!offline.includes('Test report'));
+                await act('myCases');await page.click('button.result');await act('deleteCase');await act('reallyDelete');
+                await page.waitForSelector('.empty');await page.close();
+                console.log('PASS search, deep link, draft, local report, attachment, research, calculator, export and deletion',width);
+              }
+              assert.deepEqual(errors,[]);
+            } finally {await browser.close()}
+          })().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>server.close());
+          BROWSER_TEST
