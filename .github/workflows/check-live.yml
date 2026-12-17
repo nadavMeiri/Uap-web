@@ -60,7 +60,7 @@ jobs:
                   assert.equal(fresh.status(),200);
                   assert.ok((await fresh.body()).equals(expected),'The new public release must match the gh-pages file');
                 } else console.log('Root matches gh-pages byte for byte');
-                const deep=await p.context().newPage();
+                const deep=await browser.newPage({viewport:{width,height},isMobile:phone,hasTouch:phone});
                 for(const [hash,selector] of [['report','#sighting'],['archive','#result'],['board','#noteForm'],['lab','#speed']]){
                   await deep.goto('about:blank');
                   await deep.goto(url+'#'+hash);
