@@ -28,7 +28,10 @@ jobs:
           const assert = require('node:assert/strict');
           const http = require('node:http'), fs = require('node:fs');
           const html = fs.readFileSync('index.html');
+          const manifest=JSON.parse(fs.readFileSync('data/manifest.json'));
           const server = http.createServer((req,res) => {
+            const path=new URL(req.url,'http://127.0.0.1').pathname;
+            if(/^\/Uap-web\/data\/(manifest|(?:records|places|info)-\d+)\.json$/.test(path))return res.writeHead(200,{'Content-Type':'application/json'}).end(fs.readFileSync(path.slice(9)));
             if (!['/Uap-web/', '/Uap-web/index.html'].includes(req.url)) return res.writeHead(204).end();
             res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'}).end(html);
           });
@@ -40,7 +43,7 @@ jobs:
             try {
               for (const [width,height] of [[360,800],[320,640],[412,915],[768,1024],[1440,900]]) {
                 const page=await browser.newPage({viewport:{width,height},isMobile:width<600,hasTouch:width<600,locale:'he-IL'});
-                page.setDefaultTimeout(5000);
+                page.setDefaultTimeout(13000);
                 page.on('pageerror',e=>errors.push(e.message));
                 page.on('console',m=>{if(m.type()==='error')errors.push(m.text())});
                 const button=a=>page.locator('[data-act="'+a+'"]:visible').first();
@@ -50,7 +53,7 @@ jobs:
                   assert.ok(over<=1,label+' overflow '+over+'px at '+width);
                 }
                 await page.goto(url); await page.waitForSelector('#globe');
-                assert.equal(await page.locator('#num').innerText(),'16');
+                assert.equal(+(await page.getAttribute('#num','data-count')),manifest.total+26);
                 assert.equal(await page.locator('#fallback').isVisible(),false);
                 assert.ok(await page.locator('#globe').evaluate(c=>c.width>0&&c.getContext('2d').getImageData(c.width/2,c.height/2,1,1).data[3]>0));
                 await fits('home');
@@ -61,9 +64,46 @@ jobs:
                 console.log('PASS globe, home, languages',width);
                 await act('flat'); await act('zoomIn'); await act('zoomOut'); await act('flat');
                 await act('nav:archive'); await fits('archive');
-                assert.equal(await page.locator('#result .result').count(),16);
-                await page.fill('#query','Blue Book');
-                assert.equal(await page.locator('#result .result').count(),7);
+
+                const total=async()=>Number(await page.getAttribute('#num','data-count'));
+                assert.equal(await total(),manifest.total+26);
+                assert.equal(await page.locator('#result .result').count(),30);
+                const countries=Number(await page.getAttribute('#nc','data-count'));
+                const mapped=Number(await page.getAttribute('#nm','data-count'));
+                assert.ok(countries>=manifest.countries&&mapped===manifest.mapped+25);
+                console.log('PASS full archive',await total(),'countries and territories',countries,'mapped',mapped);
+                await act('turn:2');assert.equal(await page.inputValue('#pageIndex'),'2');
+                await page.selectOption('#country','IL');assert.equal(await total(),manifest.coverage.IL+3);
+                await fits('Israel');assert.ok(page.url().endsWith('#archive/IL'));
+                await page.reload();await page.waitForSelector('#country');assert.equal(await total(),manifest.coverage.IL+3);
+                await act('mapResults');await page.waitForSelector('#globe');assert.equal(await total(),manifest.coverage.IL+3);
+                await page.locator('#globe').click();
+                await page.waitForSelector('[data-act="clusterList"]');await act('clusterList');assert.ok(await total()>1);
+                await act('removeArea');await act('resetFilter');
+                for(const cc of ['JP','BR','AU','ZA','IN','AQ']){await page.selectOption('#country',cc);assert.ok(await total()>=manifest.coverage[cc])}
+                await act('resetFilter');
+                await act('filter');await page.selectOption('#shape','triangle');assert.ok(await total()>10000);await fits('advanced');
+                await page.selectOption('#continent','AS');assert.ok(await total()>0);
+                await act('resetFilter');
+                await page.selectOption('#project','GEIPAN');await act('filter');await page.selectOption('#assessment','unresolved');assert.ok(await total()>0);
+                await page.locator('#result .result').first().click();await fits('GEIPAN record');assert.ok(await page.locator('main a[href*="geipan.fr"]').count());
+                await act('favorite');await act('returnList');await act('resetFilter');await act('favoriteFilter');assert.equal(await total(),1);await act('resetFilter');
+                for(const tab of ['programs','releases']){
+                  await act('archiveView:'+tab);await fits(tab);
+                  assert.equal(await page.locator('#books details').count(),tab==='programs'?manifest.programCount:manifest.releaseCount);
+                  await page.selectOption('#libraryCountry','BR');assert.ok(await page.locator('#books details').count()>0);
+                  await page.locator('#books summary').first().click();await fits(tab+' expanded');
+                  assert.ok(await page.locator('#books details[open] a').count());
+                }
+                await act('archiveView:sources');await fits('source attribution');await act('project:Blue Book');
+                assert.ok(await total()>=10000);
+                await act('resetFilter');await page.fill('#query','Blue Book');
+                await page.waitForFunction(()=>document.querySelector('#num')?.dataset.count<15000);
+                assert.ok(await total()>=10000);
+                await page.fill('#query','n172613');await act('case:n172613');await fits('witness');
+                assert.ok(await page.locator('main a[href$="id=172613"]').count());await act('research:compare');await fits('compare bulk');
+                await act('nav:archive');await act('resetFilter');
+                console.log('PASS search, filter, pagination, map cluster, saved records, programmes and releases',width);
                 await page.fill('#query','GO FAST'); await act('case:gofast');
                 await fits('case');await page.reload();await page.waitForSelector('[data-act="mapCase"]');
                 await act('mapCase'); await act('nav:report'); await fits('report');
@@ -89,6 +129,13 @@ jobs:
                 const [download]=await Promise.all([page.waitForEvent('download'),act('offline')]);
                 const offline=fs.readFileSync(await download.path(),'utf8');
                 assert.ok(offline.includes('UFO Global')&&!offline.includes('Test report'));
+                if(width===360){
+                  const htmlCopy=process.env.RUNNER_TEMP+'/checked-offline.html';
+                  fs.writeFileSync(htmlCopy,offline);
+                  const off=await browser.newPage();await off.goto('file://'+htmlCopy+'#archive/IL');
+                  await off.waitForSelector('#country');assert.equal(+(await off.getAttribute('#num','data-count')),manifest.coverage.IL+3);
+                  console.log('PASS standalone offline HTML with public archive');await off.close();
+                }
                 await act('myCases');await page.click('button.result');await act('deleteCase');await act('reallyDelete');
                 await page.waitForSelector('.empty');await page.close();
                 console.log('PASS search, deep link, draft, local report, attachment, research, calculator, export and deletion',width);
