@@ -1,0 +1,17 @@
+name: Validate archive sources
+on:
+  workflow_dispatch:
+  push:
+    paths: [scripts/archive_sources.py, .github/workflows/archive-sources.yml]
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  survey:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: python3 scripts/archive_sources.py
